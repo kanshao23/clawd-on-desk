@@ -32,6 +32,12 @@
     "sessionStaleMs",
     "workingStaleMs",
     "detachedIdleStaleMs",
+    "dailyUsageGoal",
+    "quotaWarning",
+  ]);
+  const USAGE_TRACKING_KEYS = new Set([
+    "dailyUsageGoal",
+    "quotaWarning",
   ]);
   const BUBBLE_POLICY_KEYS = new Set([
     "permissionBubblesEnabled",
@@ -120,6 +126,15 @@
       buildSessionCleanupGroup(),
       buildDashboardRow(),
     ]));
+
+    // Fresh registry per render — stale sync fns would point at detached DOM.
+    state.mountedControls.usageTracking = { element: null, syncFns: [] };
+    const usageTrackingSection = helpers.buildSection(t("sectionUsageTracking"), [
+      buildDailyUsageGoalGroup(),
+      buildQuotaWarningGroup(),
+    ]);
+    state.mountedControls.usageTracking.element = usageTrackingSection;
+    parent.appendChild(usageTrackingSection);
 
     // System: global power / system behaviors that aren't per-session and
     // aren't appearance. Both toggles affect the whole machine's power state
@@ -605,6 +620,391 @@
       defaultCollapsed: true,
       className: "session-cleanup-collapsible",
       children: [optionList, resetRow],
+    });
+  }
+
+  // ── Usage Tracking ──
+  // Both settings are object-valued prefs (like hardwareBuddy): sub-field
+  // edits merge into the current config and commit the WHOLE object via
+  // settings:update — there is no dot-path sub-field update channel.
+  const DAILY_USAGE_GOAL_FALLBACK = {
+    enabled: false,
+    amountUsd: 200,
+    activeStartHour: 9,
+    activeEndHour: 23,
+    remindersEnabled: true,
+    period: "daily",
+  };
+  const QUOTA_WARNING_FALLBACK = {
+    enabled: true,
+    thresholdPercent: 90,
+  };
+
+  function getDailyUsageGoalConfig() {
+    const snap = state.snapshot || {};
+    const current = snap.dailyUsageGoal && typeof snap.dailyUsageGoal === "object" ? snap.dailyUsageGoal : {};
+    return {
+      enabled: current.enabled === true,
+      amountUsd: typeof current.amountUsd === "number" && Number.isFinite(current.amountUsd) && current.amountUsd > 0
+        ? current.amountUsd
+        : DAILY_USAGE_GOAL_FALLBACK.amountUsd,
+      activeStartHour: Number.isInteger(current.activeStartHour)
+        ? current.activeStartHour
+        : DAILY_USAGE_GOAL_FALLBACK.activeStartHour,
+      activeEndHour: Number.isInteger(current.activeEndHour)
+        ? current.activeEndHour
+        : DAILY_USAGE_GOAL_FALLBACK.activeEndHour,
+      remindersEnabled: current.remindersEnabled !== false,
+      period: current.period === "weekly" ? "weekly" : DAILY_USAGE_GOAL_FALLBACK.period,
+    };
+  }
+
+  function getQuotaWarningConfig() {
+    const snap = state.snapshot || {};
+    const current = snap.quotaWarning && typeof snap.quotaWarning === "object" ? snap.quotaWarning : {};
+    return {
+      enabled: current.enabled !== false,
+      thresholdPercent: typeof current.thresholdPercent === "number" && Number.isFinite(current.thresholdPercent)
+        ? current.thresholdPercent
+        : QUOTA_WARNING_FALLBACK.thresholdPercent,
+    };
+  }
+
+  function updateUsageTrackingConfig(prefsKey, getConfig, partial) {
+    if (!window.settingsAPI || typeof window.settingsAPI.update !== "function") {
+      ops.showToast(t("toastSaveFailed") + "settings API unavailable", { error: true });
+      return Promise.resolve({ status: "error", message: "settings API unavailable" });
+    }
+    const next = { ...getConfig(), ...(partial || {}) };
+    return window.settingsAPI.update(prefsKey, next).then((result) => {
+      if (!result || result.status !== "ok") {
+        const msg = (result && result.message) || "unknown error";
+        ops.showToast(t("toastSaveFailed") + msg, { error: true });
+      }
+      return result;
+    }).catch((err) => {
+      ops.showToast(t("toastSaveFailed") + (err && err.message), { error: true });
+      return { status: "error", message: err && err.message };
+    });
+  }
+
+  function getUsageTrackingControlRegistry() {
+    if (!state.mountedControls.usageTracking) {
+      state.mountedControls.usageTracking = { element: null, syncFns: [] };
+    }
+    return state.mountedControls.usageTracking;
+  }
+
+  function hasMountedUsageTrackingControls() {
+    const meta = state.mountedControls.usageTracking;
+    return !!(meta && meta.element && document.body.contains(meta.element));
+  }
+
+  function syncUsageTrackingControlsFromSnapshot() {
+    if (!hasMountedUsageTrackingControls()) return false;
+    for (const syncFn of state.mountedControls.usageTracking.syncFns) syncFn();
+    return true;
+  }
+
+  function setRowControlDisabled(sw, disabled) {
+    sw.classList.toggle("disabled", !!disabled);
+    if (disabled) {
+      sw.setAttribute("aria-disabled", "true");
+      sw.tabIndex = -1;
+    } else {
+      sw.removeAttribute("aria-disabled");
+      sw.tabIndex = 0;
+    }
+  }
+
+  // Mirrors buildHardwareBuddySwitchRow: optimistic visual + whole-object
+  // commit, reverting to the committed snapshot value on failure. Registers a
+  // sync function so patchInPlace can refresh the row in place.
+  function buildUsageSwitchRow({ prefsKey, getConfig, field, labelKey, descKey, dependsOnEnabled = false }) {
+    const row = document.createElement("div");
+    row.className = "row";
+    row.innerHTML =
+      `<div class="row-text">` +
+        `<span class="row-label"></span>` +
+        `<span class="row-desc"></span>` +
+      `</div>` +
+      `<div class="row-control"><div class="switch" role="switch" tabindex="0"></div></div>`;
+    row.querySelector(".row-label").textContent = t(labelKey);
+    const descNode = row.querySelector(".row-desc");
+    if (descKey) descNode.textContent = t(descKey);
+    else descNode.remove();
+    const sw = row.querySelector(".switch");
+
+    function syncFromSnapshot() {
+      const config = getConfig();
+      helpers.setSwitchVisual(sw, config[field] === true, { pending: false });
+      if (dependsOnEnabled) setRowControlDisabled(sw, !config.enabled);
+    }
+    syncFromSnapshot();
+    getUsageTrackingControlRegistry().syncFns.push(syncFromSnapshot);
+
+    const run = () => {
+      if (sw.classList.contains("disabled") || sw.classList.contains("pending")) return;
+      const nextValue = !(getConfig()[field] === true);
+      helpers.setSwitchVisual(sw, nextValue, { pending: true });
+      updateUsageTrackingConfig(prefsKey, getConfig, { [field]: nextValue }).then((result) => {
+        helpers.setSwitchVisual(
+          sw,
+          result && result.status === "ok" ? nextValue : getConfig()[field] === true,
+          { pending: false }
+        );
+      });
+    };
+    sw.addEventListener("click", run);
+    sw.addEventListener("keydown", (ev) => {
+      if (ev.key !== " " && ev.key !== "Enter") return;
+      ev.preventDefault();
+      run();
+    });
+    return row;
+  }
+
+  // Number input for an object sub-field. Same input shape as the
+  // session-cleanup rows (numeric text input + unit suffix), but commits the
+  // merged whole object instead of a top-level key. Commits on blur / Enter;
+  // Escape reverts to the committed value.
+  function buildUsageNumberRow({
+    prefsKey,
+    getConfig,
+    field,
+    labelKey,
+    descKey,
+    unitKey,
+    min,
+    max,
+    integer = false,
+    dependsOnEnabled = false,
+  }) {
+    const row = document.createElement("div");
+    row.className = "row session-cleanup-row";
+    row.innerHTML =
+      `<div class="row-text">` +
+        `<span class="row-label"></span>` +
+        `<span class="row-desc"></span>` +
+      `</div>` +
+      `<div class="row-control session-cleanup-control">` +
+        `<input type="text" class="bubble-policy-seconds session-cleanup-input" inputmode="numeric" />` +
+        `<span class="bubble-policy-unit session-cleanup-unit"></span>` +
+      `</div>`;
+    row.querySelector(".row-label").textContent = t(labelKey);
+    const descNode = row.querySelector(".row-desc");
+    if (descKey) descNode.textContent = t(descKey);
+    else descNode.remove();
+    const input = row.querySelector(".session-cleanup-input");
+    const unit = row.querySelector(".session-cleanup-unit");
+    if (unitKey) unit.textContent = t(unitKey);
+    else unit.remove();
+    input.maxLength = String(max).length + (integer ? 1 : 3);
+
+    function renderValue() {
+      input.value = String(getConfig()[field]);
+    }
+    function syncFromSnapshot() {
+      if (document.activeElement !== input) renderValue();
+      if (dependsOnEnabled) input.disabled = !getConfig().enabled;
+    }
+    renderValue();
+    if (dependsOnEnabled) input.disabled = !getConfig().enabled;
+    getUsageTrackingControlRegistry().syncFns.push(syncFromSnapshot);
+
+    function parseInput() {
+      const raw = input.value.trim();
+      if (!/^[0-9]+(?:\.[0-9]+)?$/.test(raw)) return null;
+      const value = Number(raw);
+      if (!Number.isFinite(value) || value < min || value > max) return null;
+      if (integer && !Number.isInteger(value)) return null;
+      return value;
+    }
+    function commitFromInput() {
+      const value = parseInput();
+      if (value == null) {
+        ops.showToast(t("toastSaveFailed") + `${min}-${max}`, { error: true });
+        renderValue();
+        return;
+      }
+      if (value === getConfig()[field]) {
+        renderValue();
+        return;
+      }
+      updateUsageTrackingConfig(prefsKey, getConfig, { [field]: value }).then((result) => {
+        if (!result || result.status !== "ok") renderValue();
+      });
+    }
+
+    input.addEventListener("blur", commitFromInput);
+    input.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter") {
+        ev.preventDefault();
+        commitFromInput();
+        input.blur();
+        return;
+      }
+      if (ev.key === "Escape") {
+        renderValue();
+        input.blur();
+      }
+    });
+    return row;
+  }
+
+  // Segmented control for an enum-valued object sub-field. Mirrors the codex
+  // permission-mode segmented row (settings-tab-agents.js) visually, but
+  // commits via the usage-tracking merge-then-commit whole-object path and
+  // registers a snapshot sync function like the other usage rows.
+  function buildUsageSegmentedRow({
+    prefsKey,
+    getConfig,
+    field,
+    labelKey,
+    descKey,
+    options,
+    dependsOnEnabled = false,
+  }) {
+    const row = document.createElement("div");
+    row.className = "row";
+    row.innerHTML =
+      `<div class="row-text">` +
+        `<span class="row-label"></span>` +
+        `<span class="row-desc"></span>` +
+      `</div>` +
+      `<div class="row-control"></div>`;
+    row.querySelector(".row-label").textContent = t(labelKey);
+    const descNode = row.querySelector(".row-desc");
+    if (descKey) descNode.textContent = t(descKey);
+    else descNode.remove();
+
+    const segmented = document.createElement("div");
+    segmented.className = "segmented";
+    segmented.setAttribute("role", "tablist");
+    for (const option of options) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.dataset.value = option.value;
+      btn.textContent = t(option.labelKey);
+      btn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        if (btn.disabled || btn.classList.contains("active")) return;
+        updateUsageTrackingConfig(prefsKey, getConfig, { [field]: option.value }).then(() => {
+          syncFromSnapshot();
+        });
+      });
+      segmented.appendChild(btn);
+    }
+    row.querySelector(".row-control").appendChild(segmented);
+
+    function syncFromSnapshot() {
+      const config = getConfig();
+      const disabled = dependsOnEnabled && !config.enabled;
+      for (const btn of segmented.querySelectorAll("button")) {
+        btn.classList.toggle("active", btn.dataset.value === config[field]);
+        btn.disabled = disabled;
+      }
+    }
+    syncFromSnapshot();
+    getUsageTrackingControlRegistry().syncFns.push(syncFromSnapshot);
+    return row;
+  }
+
+  function buildDailyUsageGoalGroup() {
+    const goalDeps = { prefsKey: "dailyUsageGoal", getConfig: getDailyUsageGoalConfig };
+    return helpers.buildCollapsibleGroup({
+      id: "general:daily-usage-goal",
+      title: t("rowDailyUsageGoal"),
+      desc: t("rowDailyUsageGoalDesc"),
+      defaultCollapsed: true,
+      className: "daily-usage-goal-collapsible",
+      children: [buildOptionList("daily-usage-goal-option-list", [
+        buildUsageSwitchRow({
+          ...goalDeps,
+          field: "enabled",
+          labelKey: "rowDailyUsageGoalEnabled",
+          descKey: "rowDailyUsageGoalEnabledDesc",
+        }),
+        buildUsageSegmentedRow({
+          ...goalDeps,
+          field: "period",
+          labelKey: "rowUsageGoalPeriod",
+          descKey: "rowUsageGoalPeriodDesc",
+          options: [
+            { value: "daily", labelKey: "usageGoalPeriodDaily" },
+            { value: "weekly", labelKey: "usageGoalPeriodWeekly" },
+          ],
+          dependsOnEnabled: true,
+        }),
+        buildUsageNumberRow({
+          ...goalDeps,
+          field: "amountUsd",
+          labelKey: "rowDailyUsageGoalAmount",
+          descKey: "rowDailyUsageGoalAmountDesc",
+          unitKey: "unitUsd",
+          min: 1,
+          max: 100000,
+          dependsOnEnabled: true,
+        }),
+        buildUsageNumberRow({
+          ...goalDeps,
+          field: "activeStartHour",
+          labelKey: "rowDailyUsageGoalStartHour",
+          descKey: "rowDailyUsageGoalStartHourDesc",
+          unitKey: "unitHour",
+          min: 0,
+          max: 24,
+          integer: true,
+          dependsOnEnabled: true,
+        }),
+        buildUsageNumberRow({
+          ...goalDeps,
+          field: "activeEndHour",
+          labelKey: "rowDailyUsageGoalEndHour",
+          descKey: "rowDailyUsageGoalEndHourDesc",
+          unitKey: "unitHour",
+          min: 0,
+          max: 24,
+          integer: true,
+          dependsOnEnabled: true,
+        }),
+        buildUsageSwitchRow({
+          ...goalDeps,
+          field: "remindersEnabled",
+          labelKey: "rowDailyUsageGoalReminders",
+          descKey: "rowDailyUsageGoalRemindersDesc",
+          dependsOnEnabled: true,
+        }),
+      ])],
+    });
+  }
+
+  function buildQuotaWarningGroup() {
+    const quotaDeps = { prefsKey: "quotaWarning", getConfig: getQuotaWarningConfig };
+    return helpers.buildCollapsibleGroup({
+      id: "general:quota-warning",
+      title: t("rowQuotaWarning"),
+      desc: t("rowQuotaWarningDesc"),
+      defaultCollapsed: true,
+      className: "quota-warning-collapsible",
+      children: [buildOptionList("quota-warning-option-list", [
+        buildUsageSwitchRow({
+          ...quotaDeps,
+          field: "enabled",
+          labelKey: "rowQuotaWarningEnabled",
+          descKey: "rowQuotaWarningEnabledDesc",
+        }),
+        buildUsageNumberRow({
+          ...quotaDeps,
+          field: "thresholdPercent",
+          labelKey: "rowQuotaWarningThreshold",
+          descKey: "rowQuotaWarningThresholdDesc",
+          unitKey: "unitPercent",
+          min: 0,
+          max: 100,
+          dependsOnEnabled: true,
+        }),
+      ])],
     });
   }
 
@@ -1833,6 +2233,9 @@
         if (!meta || !document.body.contains(meta.row)) return false;
       }
     }
+    if (keys.some((key) => USAGE_TRACKING_KEYS.has(key)) && !hasMountedUsageTrackingControls()) {
+      return false;
+    }
     for (const key of keys) {
       if (key === "size" || key === "soundVolume" || key === "textScale" || key === "textScaleByDisplay") continue;
       if (BUBBLE_POLICY_KEYS.has(key)) {
@@ -1842,6 +2245,7 @@
       }
       if (SESSION_CLEANUP_NUMBER_KEYS.has(key)) continue;
       if (FLASH_NUMBER_KEYS.has(key)) continue;
+      if (USAGE_TRACKING_KEYS.has(key)) continue;
       const meta = state.mountedControls.generalSwitches.get(key);
       if (!meta || !document.body.contains(meta.element)) return false;
     }
@@ -1867,6 +2271,7 @@
         state.mountedControls.sessionCleanupControls.get(key).syncFromSnapshot();
         continue;
       }
+      if (USAGE_TRACKING_KEYS.has(key)) continue;
       const meta = state.mountedControls.generalSwitches.get(key);
       state.transientUiState.generalSwitches.delete(key);
       helpers.setSwitchVisual(meta.element, readers.readGeneralSwitchVisual(key, meta.invert), { pending: false });
@@ -1883,6 +2288,8 @@
       && !syncClaudeHookManagementChildSwitchesDisabled()) return false;
     if ((keys.includes("hideBubbles") || keys.some((key) => BUBBLE_POLICY_KEYS.has(key)))
       && !syncBubblePolicyControlsFromSnapshot()) return false;
+    if (keys.some((key) => USAGE_TRACKING_KEYS.has(key))
+      && !syncUsageTrackingControlsFromSnapshot()) return false;
     if ((keys.includes("soundVolume") || keys.includes("soundMuted"))
       && state.mountedControls.soundSummary
       && document.body.contains(state.mountedControls.soundSummary.element)) {

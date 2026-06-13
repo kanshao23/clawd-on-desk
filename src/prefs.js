@@ -44,7 +44,7 @@ const {
   normalizeTextScaleByDisplay,
 } = require("./text-scale");
 
-const CURRENT_VERSION = 10;
+const CURRENT_VERSION = 11;
 
 // ── Schema ──
 // Each field has: type, default OR defaultFactory, optional enum/normalize/validate.
@@ -304,6 +304,33 @@ const SCHEMA = {
     defaultFactory: () => ({ ...DEFAULT_HARDWARE_BUDDY_SETTINGS }),
     normalize: normalizeHardwareBuddySettings,
   },
+  // Usage tracking: daily spend goal + pacing reminders. Consumed by
+  // usage-goal-runtime.js (getDailyUsageGoal). amountUsd is a positive
+  // finite dollar amount; activeStartHour/activeEndHour bound the daily
+  // window pacing is computed over (0–24, hour granularity).
+  dailyUsageGoal: {
+    type: "object",
+    defaultFactory: () => ({
+      enabled: false,
+      amountUsd: 200,
+      activeStartHour: 9,
+      activeEndHour: 23,
+      remindersEnabled: true,
+      period: "daily",
+    }),
+    normalize: normalizeDailyUsageGoal,
+  },
+  // Quota warning: surfaces a notice bubble when an account quota window
+  // crosses thresholdPercent. Consumed by usage-goal-runtime.js
+  // (getQuotaWarning).
+  quotaWarning: {
+    type: "object",
+    defaultFactory: () => ({
+      enabled: true,
+      thresholdPercent: 90,
+    }),
+    normalize: normalizeQuotaWarning,
+  },
   // Background update-check toggle. When true, the scheduler in updater.js
   // runs a quiet GitHub discovery on a 12-hour cycle (packaged builds only).
   // Default on per #329.
@@ -536,6 +563,12 @@ function migrate(raw) {
     if (!("sessionHudCleanupDetached" in out)) out.sessionHudCleanupDetached = false;
     out.version = 10;
   }
+  // v10 → v11: introduce dailyUsageGoal / quotaWarning for usage tracking.
+  // No data conversion needed — new keys fill in from schema defaults via
+  // validate(); the version bump just records that the schema grew.
+  if (out.version < 11) {
+    out.version = 11;
+  }
   if ((typeof out.version === "number" ? out.version : 0) < CURRENT_VERSION) {
     out.version = CURRENT_VERSION;
   }
@@ -551,6 +584,47 @@ function normalizeDismissedUpdateVersions(value) {
   const out = {};
   for (const key of Object.keys(value)) {
     if (typeof key === "string" && key && value[key] === true) out[key] = true;
+  }
+  return out;
+}
+
+// Per-field repair: each valid field is kept, anything invalid falls back to
+// the schema default. Hand-edited prefs files thus degrade gracefully instead
+// of resetting the whole object.
+function normalizeDailyUsageGoal(value, defaultsValue) {
+  const out = { ...defaultsValue };
+  if (!isPlainObject(value)) return out;
+  if (typeof value.enabled === "boolean") out.enabled = value.enabled;
+  if (
+    typeof value.amountUsd === "number" &&
+    Number.isFinite(value.amountUsd) &&
+    value.amountUsd > 0 &&
+    value.amountUsd <= 100000
+  ) {
+    out.amountUsd = value.amountUsd;
+  }
+  if (Number.isInteger(value.activeStartHour) && value.activeStartHour >= 0 && value.activeStartHour <= 24) {
+    out.activeStartHour = value.activeStartHour;
+  }
+  if (Number.isInteger(value.activeEndHour) && value.activeEndHour >= 0 && value.activeEndHour <= 24) {
+    out.activeEndHour = value.activeEndHour;
+  }
+  if (typeof value.remindersEnabled === "boolean") out.remindersEnabled = value.remindersEnabled;
+  if (value.period === "daily" || value.period === "weekly") out.period = value.period;
+  return out;
+}
+
+function normalizeQuotaWarning(value, defaultsValue) {
+  const out = { ...defaultsValue };
+  if (!isPlainObject(value)) return out;
+  if (typeof value.enabled === "boolean") out.enabled = value.enabled;
+  if (
+    typeof value.thresholdPercent === "number" &&
+    Number.isFinite(value.thresholdPercent) &&
+    value.thresholdPercent >= 0 &&
+    value.thresholdPercent <= 100
+  ) {
+    out.thresholdPercent = value.thresholdPercent;
   }
   return out;
 }

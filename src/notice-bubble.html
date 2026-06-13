@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<style>
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body {
+  width: 100%;
+  height: 100%;
+  background: transparent;
+  overflow: hidden;
+  user-select: none;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+body { padding: 6px; }
+
+:root {
+  --ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
+  --card-bg: #ffffff;
+  --card-border: rgba(0, 0, 0, 0.08);
+  --card-shadow: 0 4px 16px rgba(0, 0, 0, 0.12), 0 1px 3px rgba(0, 0, 0, 0.08);
+  --card-inset: none;
+  --text-main: #18181b;
+  --text-muted: #71717a;
+  --header-color: #374151;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --card-bg: #18181b;
+    --card-border: rgba(255, 255, 255, 0.1);
+    --card-shadow: 0 4px 16px rgba(0, 0, 0, 0.3);
+    --card-inset: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+    --text-main: #f4f4f5;
+    --text-muted: #a1a1aa;
+    --header-color: #e4e4e7;
+  }
+}
+
+.card {
+  background: var(--card-bg);
+  border: 1px solid var(--card-border);
+  border-radius: 16px;
+  box-shadow: var(--card-shadow), var(--card-inset, none);
+  color: var(--text-main);
+  padding: 12px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  opacity: 0;
+  transform: translateY(8px);
+  transition: opacity 0.35s var(--ease-spring), transform 0.4s var(--ease-spring);
+  overflow: hidden;
+  cursor: pointer;
+}
+.card.visible {
+  opacity: 1;
+  transform: translateY(0);
+}
+.card.hiding {
+  opacity: 0;
+  transform: translateY(8px);
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex: none;
+  background: #5b8dd9;
+}
+.card[data-kind="pace-behind"] .dot { background: #d97757; }
+.card[data-kind="pace-ahead"] .dot { background: #5a9e6f; }
+.card[data-kind="quota"] .dot { background: #d15a5a; }
+.title {
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--header-color);
+  letter-spacing: 0.02em;
+}
+.message {
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text-main);
+  white-space: pre-wrap;
+}
+</style>
+</head>
+<body>
+<div class="card" id="card">
+  <div class="header">
+    <div class="dot"></div>
+    <div class="title" id="title"></div>
+  </div>
+  <div class="message" id="message"></div>
+</div>
+<script>
+const card = document.getElementById("card");
+const titleEl = document.getElementById("title");
+const messageEl = document.getElementById("message");
+
+function reportHeight() {
+  requestAnimationFrame(() => {
+    window.noticeBubbleAPI.reportHeight(card.offsetHeight + 16);
+  });
+}
+
+function show(payload) {
+  titleEl.textContent = payload.title || "";
+  messageEl.textContent = payload.message || "";
+  card.dataset.kind = payload.kind || "";
+  card.classList.remove("hiding");
+  card.classList.add("visible");
+  reportHeight();
+}
+
+function hide() {
+  card.classList.remove("visible");
+  card.classList.add("hiding");
+}
+
+card.addEventListener("click", () => {
+  window.noticeBubbleAPI.dismiss();
+});
+
+window.noticeBubbleAPI.onShow(show);
+window.noticeBubbleAPI.onHide(hide);
+</script>
+</body>
+</html>

@@ -434,6 +434,57 @@ const updateRegistry = {
     return validateHardwareBuddySettings(value);
   },
 
+  // Usage tracking (daily spend goal + quota warning). Whole-object updates —
+  // the UI merges sub-field edits into the full object before committing,
+  // mirroring the hardwareBuddy pattern.
+  dailyUsageGoal(value) {
+    if (!value || typeof value !== "object" || Array.isArray(value)) {
+      return { status: "error", message: "dailyUsageGoal must be a plain object" };
+    }
+    if (typeof value.enabled !== "boolean") {
+      return { status: "error", message: "dailyUsageGoal.enabled must be a boolean" };
+    }
+    if (
+      typeof value.amountUsd !== "number" ||
+      !Number.isFinite(value.amountUsd) ||
+      value.amountUsd <= 0 ||
+      value.amountUsd > 100000
+    ) {
+      return { status: "error", message: "dailyUsageGoal.amountUsd must be a finite number between 0 (exclusive) and 100000" };
+    }
+    if (!Number.isInteger(value.activeStartHour) || value.activeStartHour < 0 || value.activeStartHour > 24) {
+      return { status: "error", message: "dailyUsageGoal.activeStartHour must be an integer between 0 and 24" };
+    }
+    if (!Number.isInteger(value.activeEndHour) || value.activeEndHour < 0 || value.activeEndHour > 24) {
+      return { status: "error", message: "dailyUsageGoal.activeEndHour must be an integer between 0 and 24" };
+    }
+    if (typeof value.remindersEnabled !== "boolean") {
+      return { status: "error", message: "dailyUsageGoal.remindersEnabled must be a boolean" };
+    }
+    if (value.period !== "daily" && value.period !== "weekly") {
+      return { status: "error", message: 'dailyUsageGoal.period must be "daily" or "weekly"' };
+    }
+    return { status: "ok" };
+  },
+
+  quotaWarning(value) {
+    if (!value || typeof value !== "object" || Array.isArray(value)) {
+      return { status: "error", message: "quotaWarning must be a plain object" };
+    }
+    if (typeof value.enabled !== "boolean") {
+      return { status: "error", message: "quotaWarning.enabled must be a boolean" };
+    }
+    if (
+      typeof value.thresholdPercent !== "number" ||
+      !Number.isFinite(value.thresholdPercent) ||
+      value.thresholdPercent < 0 ||
+      value.thresholdPercent > 100
+    ) {
+      return { status: "error", message: "quotaWarning.thresholdPercent must be a finite number between 0 and 100" };
+    }
+    return { status: "ok" };
+  },
+
   shortcuts: {
     validate(value) {
       return validateShortcutMapShape(value);

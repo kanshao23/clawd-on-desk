@@ -441,6 +441,8 @@ module.exports = function initUpdateBubble(ctx) {
 };
 
 module.exports.registerUpdateBubbleIpc = registerUpdateBubbleIpc;
+// Shared by notice-bubble.js so both bubbles position identically.
+module.exports.computeUpdateBubbleBounds = computeUpdateBubbleBounds;
 
 module.exports.__test = {
   computeAutoCloseRemainingMs,

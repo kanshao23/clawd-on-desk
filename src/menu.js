@@ -112,6 +112,99 @@ module.exports = function initMenu(ctx) {
     };
   }
 
+  // ── Usage summary (tray + context menu header) ──
+  // Non-interactive header lines fed by ctx.getUsageMenuInfo() (main.js).
+  // When the hook is missing or returns null the section vanishes entirely,
+  // leaving the menu exactly as before.
+  const USAGE_AGENT_LABELS = { claude: "Claude", codex: "Codex" };
+
+  function usageAgentLabel(source) {
+    if (USAGE_AGENT_LABELS[source]) return USAGE_AGENT_LABELS[source];
+    const s = String(source || "");
+    return s.charAt(0).toUpperCase() + s.slice(1);
+  }
+
+  // Money format: >= $10 rounds to whole dollars, < $10 keeps one decimal.
+  function formatUsageUsd(value) {
+    const n = Number(value) || 0;
+    return n >= 10 ? `$${Math.round(n)}` : `$${n.toFixed(1)}`;
+  }
+
+  function formatUsageTime(ms) {
+    return new Date(ms).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+  }
+
+  function buildUsageSummaryItems() {
+    if (typeof ctx.getUsageMenuInfo !== "function") return [];
+    let info;
+    try {
+      info = ctx.getUsageMenuInfo();
+    } catch (err) {
+      console.warn("Clawd: getUsageMenuInfo failed:", err && err.message);
+      return [];
+    }
+    if (!info) return [];
+
+    const items = [];
+
+    // Line 1: spent vs goal (daily/weekly), or plain spend when no goal is set
+    const pacing = info.enabled ? info.pacing : null;
+    if (pacing) {
+      const key = pacing.period === "weekly" ? "menuUsageWeek" : "menuUsageToday";
+      items.push({
+        label: t(key)
+          .replace("{spent}", formatUsageUsd(pacing.spentUsd))
+          .replace("{goal}", formatUsageUsd(pacing.goalUsd))
+          .replace("{percent}", Math.round(pacing.percentOfGoal)),
+        enabled: false,
+      });
+    } else {
+      items.push({
+        label: t("menuUsageTodayNoGoal").replace("{spent}", formatUsageUsd(info.todaySpentUsd)),
+        enabled: false,
+      });
+    }
+
+    // Line 2: burn-rate projection (+ goal ETA when known)
+    if (info.projection) {
+      const projected = formatUsageUsd(info.projection.projectedPeriodEndUsd);
+      const label = info.projection.goalEtaMs != null
+        ? t("menuUsageProjection")
+          .replace("{projected}", projected)
+          .replace("{eta}", formatUsageTime(info.projection.goalEtaMs))
+        : t("menuUsageProjectionNoEta").replace("{projected}", projected);
+      items.push({ label, enabled: false });
+    }
+
+    // Line 3: 5-hour-window quotas, e.g. "Claude 5h 22% (→18:40) · Codex 5h 4%"
+    const fiveHour = Array.isArray(info.quotas)
+      ? info.quotas.filter((q) => q && q.windowMinutes === 300)
+      : [];
+
+    // Per-agent lines: spend + 5h quota on one row each, e.g.
+    // "Claude  $150 · 5h 22% (→18:40)" / "Codex  $19 · 5h 4%"
+    const byAgent = info.byAgent || {};
+    for (const source of ["claude", "codex"]) {
+      const spent = Number(byAgent[source]) || 0;
+      const quota = fiveHour.find((q) => q.source === source) || null;
+      if (spent <= 0 && !quota) continue;
+      const parts = [];
+      if (spent > 0) parts.push(formatUsageUsd(spent));
+      if (quota) {
+        let part = `5h ${Math.round(quota.usedPercent)}%`;
+        if (quota.exhaustEtaMs != null) part += ` (→${formatUsageTime(quota.exhaustEtaMs)})`;
+        parts.push(part);
+      }
+      items.push({
+        label: `${usageAgentLabel(source)}  ${parts.join(" · ")}`,
+        enabled: false,
+      });
+    }
+
+    items.push({ type: "separator" });
+    return items;
+  }
+
   // ── System tray ──
   function createTray() {
     if (ctx.tray) return;
@@ -149,6 +242,7 @@ module.exports = function initMenu(ctx) {
   function buildTrayMenu() {
     if (!ctx.tray) return;
     const items = [
+      ...buildUsageSummaryItems(),
       {
         label: ctx.doNotDisturb ? t("wake") : t("sleep"),
         click: () => ctx.doNotDisturb ? ctx.disableDoNotDisturb() : ctx.enableDoNotDisturb(),
@@ -361,6 +455,7 @@ module.exports = function initMenu(ctx) {
 
   function buildContextMenu() {
     const template = [
+      ...buildUsageSummaryItems(),
       {
         ...buildMiniModeMenuItem(),
       },

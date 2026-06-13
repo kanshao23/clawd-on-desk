@@ -24,6 +24,8 @@ function createTopmostRuntime(options = {}) {
   const getHitWin = defaultGetter(options.getHitWin || null);
   const getPendingPermissions = options.getPendingPermissions || (() => []);
   const getUpdateBubbleWindow = options.getUpdateBubbleWindow || (() => null);
+  const getNoticeBubbleWindow = options.getNoticeBubbleWindow || (() => null);
+  const getUsageBadgeWindow = options.getUsageBadgeWindow || (() => null);
   const getSessionHudWindow = options.getSessionHudWindow || (() => null);
   const getContextMenuOwner = options.getContextMenuOwner || (() => null);
   const getNearestWorkArea = options.getNearestWorkArea || (() => null);
@@ -84,6 +86,8 @@ function createTopmostRuntime(options = {}) {
       apply(perm && perm.bubble);
     }
     apply(getUpdateBubbleWindow());
+    apply(getNoticeBubbleWindow());
+    apply(getUsageBadgeWindow());
     apply(getSessionHudWindow());
     apply(getContextMenuOwner());
   }

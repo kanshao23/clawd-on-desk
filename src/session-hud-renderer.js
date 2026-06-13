@@ -164,9 +164,44 @@ function usageChipInfo(session) {
   };
 }
 
+function formatUsd(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n < 0) return "$0";
+  if (n >= 10) return `$${Math.round(n)}`;
+  return `$${Number(n.toFixed(n >= 1 ? 1 : 2))}`;
+}
+
+// Global daily usage summary (not per-session): shown as a compact footer row.
+function dailyUsageInfo(currentSnapshot) {
+  const usage = currentSnapshot && currentSnapshot.dailyUsage;
+  if (!usage || usage.enabled !== true) return null;
+  const spent = Number(usage.spentUsd);
+  const goal = Number(usage.goalUsd);
+  if (!Number.isFinite(spent) || !Number.isFinite(goal)) return null;
+  const percent = Number.isFinite(Number(usage.percentOfGoal))
+    ? Math.max(0, Math.round(Number(usage.percentOfGoal)))
+    : (goal > 0 ? Math.max(0, Math.round((spent / goal) * 100)) : 0);
+  const expected = Number(usage.expectedUsd);
+  let cls = "daily-usage-neutral";
+  if (percent >= 100) cls = "daily-usage-goal";
+  else if (Number.isFinite(expected) && spent < expected * 0.8) cls = "daily-usage-behind";
+  const spentLabel = formatUsd(spent);
+  const goalLabel = formatUsd(goal);
+  return {
+    label: `${spentLabel} / ${goalLabel} (${percent}%)`,
+    cls,
+    title: t("sessionHudDailyUsageTooltip")
+      .replace("{spent}", spentLabel)
+      .replace("{goal}", goalLabel)
+      .replace("{expected}", Number.isFinite(expected) ? formatUsd(expected) : "")
+      .replace("{percent}", percent),
+  };
+}
+
 const BELL_SVG = `<svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 22c1.1 0 2-.9 2-2h-4c0 1.1.9 2 2 2zm6-6v-5c0-3.07-1.64-5.64-4.5-6.32V4c0-.83-.67-1.5-1.5-1.5s-1.5.67-1.5 1.5v.68C7.63 5.36 6 7.92 6 11v5l-2 2v1h16v-1l-2-2z"/></svg>`;
 const FOCUS_UNAVAILABLE_SVG = `<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l16 16"/><path d="M9.5 5h5"/><path d="M7 9h10"/><path d="M5 14h9"/><path d="M12 19h5"/></svg>`;
 const PIN_SVG_FILLED = `<svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M14 4l6 6-4 1-3 3 1 5-2 1-4-4-5 5-1-1 5-5-4-4 1-2 5 1 3-3 1-4z"/></svg>`;
+const DOLLAR_SVG = `<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M16 8h-6a2 2 0 1 0 0 4h4a2 2 0 1 1 0 4H8"/><path d="M12 18V6"/></svg>`;
 const PIN_SVG_OUTLINE = `<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="M14 4l6 6-4 1-3 3 1 5-2 1-4-4-5 5-1-1 5-5-4-4 1-2 5 1 3-3 1-4z"/></svg>`;
 
 function updateUnread(sessions) {
@@ -339,6 +374,28 @@ function createFoldedRow(count) {
   return row;
 }
 
+function createDailyUsageRow(info) {
+  const row = document.createElement("div");
+  row.className = "row row-daily-usage";
+  row.title = info.title;
+
+  const left = document.createElement("div");
+  left.className = "left";
+
+  const icon = document.createElement("span");
+  icon.className = "daily-usage-icon";
+  icon.innerHTML = DOLLAR_SVG;
+  left.appendChild(icon);
+
+  const chip = document.createElement("span");
+  chip.className = `daily-usage-chip ${info.cls}`;
+  chip.textContent = info.label;
+  left.appendChild(chip);
+
+  row.appendChild(left);
+  return row;
+}
+
 function createPinButton(pinned) {
   const btn = document.createElement("button");
   btn.type = "button";
@@ -369,6 +426,11 @@ function render() {
   }
   if (folded.length > 0) {
     hudEl.appendChild(createFoldedRow(folded.length));
+  }
+
+  const dailyInfo = dailyUsageInfo(snapshot);
+  if (dailyInfo) {
+    hudEl.appendChild(createDailyUsageRow(dailyInfo));
   }
 
   hudEl.appendChild(createPinButton(snapshot.hudPinned === true));

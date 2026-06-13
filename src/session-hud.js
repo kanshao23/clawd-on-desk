@@ -327,6 +327,14 @@ module.exports = function initSessionHud(ctx) {
     return clickRevealed;
   }
 
+  // Daily usage summary occupies one extra HUD row when the main process
+  // provides enabled daily usage data (global, not per-session).
+  function dailyUsageRowCount() {
+    if (typeof ctx.getDailyUsage !== "function") return 0;
+    const usage = ctx.getDailyUsage();
+    return usage && usage.enabled === true ? 1 : 0;
+  }
+
   function isAutoHidePollingNeeded() {
     if (!baseEligible(latestSnapshot)) return false;
     if (ctx.sessionHudPinned === true) return false;
@@ -349,7 +357,7 @@ module.exports = function initSessionHud(ctx) {
       ? ctx.getNearestWorkArea(cx, cy)
       : { x: 0, y: 0, width: 1280, height: 800 };
     const layout = computeHudLayout(snapshot, { showStateLabels: ctx.sessionHudShowStateLabels !== false });
-    const height = computeHudHeight(layout.rowCount);
+    const height = computeHudHeight(layout.rowCount + dailyUsageRowCount());
     const width = getHudWidth(
       ctx.sessionHudShowElapsed !== false,
       ctx.sessionHudShowStateLabels !== false,
@@ -514,6 +522,7 @@ module.exports = function initSessionHud(ctx) {
       hudShowElapsed: ctx.sessionHudShowElapsed !== false,
       hudShowContextUsage: ctx.sessionHudShowContextUsage !== false,
       hudPinned: ctx.sessionHudPinned === true,
+      dailyUsage: typeof ctx.getDailyUsage === "function" ? ctx.getDailyUsage() : null,
     });
   }
 
@@ -609,7 +618,7 @@ module.exports = function initSessionHud(ctx) {
       ? ctx.getNearestWorkArea(cx, cy)
       : { x: 0, y: 0, width: 1280, height: 800 };
     const layout = computeHudLayout(snapshot, { showStateLabels: ctx.sessionHudShowStateLabels !== false });
-    const height = computeHudHeight(layout.rowCount);
+    const height = computeHudHeight(layout.rowCount + dailyUsageRowCount());
     const width = getHudWidth(
       ctx.sessionHudShowElapsed !== false,
       ctx.sessionHudShowStateLabels !== false,

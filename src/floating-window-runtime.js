@@ -20,10 +20,18 @@ function createFloatingWindowRuntime(options = {}) {
   const syncSessionHudVisibility = options.syncSessionHudVisibility || noop;
   const syncUpdateBubbleVisibility = options.syncUpdateBubbleVisibility || noop;
   const hideUpdateBubble = options.hideUpdateBubble || noop;
+  const repositionNoticeBubble = options.repositionNoticeBubble || noop;
+  const syncNoticeBubbleVisibility = options.syncNoticeBubbleVisibility || noop;
+  const hideNoticeBubble = options.hideNoticeBubble || noop;
+  const repositionUsageBadge = options.repositionUsageBadge || noop;
+  const syncUsageBadgeVisibility = options.syncUsageBadgeVisibility || noop;
+  const hideUsageBadge = options.hideUsageBadge || noop;
 
   function repositionFloatingBubbles() {
     if (getPendingList(getPendingPermissions).length) repositionPermissionBubbles();
     repositionUpdateBubble();
+    repositionNoticeBubble();
+    repositionUsageBadge();
   }
 
   function repositionAnchoredSurfaces() {
@@ -45,6 +53,8 @@ function createFloatingWindowRuntime(options = {}) {
       }
     }
     syncUpdateBubbleVisibility();
+    syncNoticeBubbleVisibility();
+    syncUsageBadgeVisibility();
   }
 
   function hideFloatingSurfacesForPet() {
@@ -55,6 +65,8 @@ function createFloatingWindowRuntime(options = {}) {
       }
     }
     hideUpdateBubble();
+    hideNoticeBubble();
+    hideUsageBadge();
   }
 
   return {

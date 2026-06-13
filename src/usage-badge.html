@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<style>
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body {
+  width: 100%;
+  height: 100%;
+  background: transparent;
+  overflow: hidden;
+  user-select: none;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+body {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+:root {
+  --pill-bg: rgba(255, 255, 255, 0.92);
+  --pill-border: rgba(0, 0, 0, 0.08);
+  --pill-text: #3f3f46;
+  --dot-neutral: #a1a1aa;
+  --dot-behind: #d97757;
+  --dot-goal: #5a9e6f;
+  --fill-neutral: rgba(91, 141, 217, 0.28);
+  --fill-behind: rgba(217, 119, 87, 0.3);
+  --fill-goal: rgba(90, 158, 111, 0.32);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --pill-bg: rgba(24, 24, 27, 0.92);
+    --pill-border: rgba(255, 255, 255, 0.1);
+    --pill-text: #d4d4d8;
+    --fill-neutral: rgba(91, 141, 217, 0.38);
+    --fill-behind: rgba(217, 119, 87, 0.4);
+    --fill-goal: rgba(90, 158, 111, 0.42);
+  }
+}
+
+.pill {
+  position: relative;
+  display: none;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--pill-bg);
+  border: 1px solid var(--pill-border);
+  box-shadow: 0 1px 6px rgba(0, 0, 0, 0.1);
+  font-size: 9px;
+  font-weight: 600;
+  color: var(--pill-text);
+  white-space: nowrap;
+  overflow: hidden;
+}
+.pill.visible { display: inline-flex; }
+/* Progress fill behind the text: width = percent of the daily goal. */
+.fill {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 0%;
+  background: var(--fill-neutral);
+  border-radius: inherit;
+  transition: width 0.4s ease;
+  pointer-events: none;
+}
+.pill[data-tone="behind"] .fill { background: var(--fill-behind); }
+.pill[data-tone="goal"] .fill { background: var(--fill-goal); }
+/* Thin quota line along the top edge: 5h rate-limit window usage. */
+.quota-line {
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  top: 0;
+  height: 2px;
+  border-radius: 1px;
+  overflow: hidden;
+  display: none;
+}
+.quota-line.visible { display: block; }
+.quota-line .quota-fill {
+  height: 100%;
+  width: 0%;
+  border-radius: 1px;
+  background: #5a9eab;
+  transition: width 0.4s ease;
+}
+.quota-line[data-heat="warm"] .quota-fill { background: #d9a557; }
+.quota-line[data-heat="hot"] .quota-fill { background: #d15a5a; }
+.dot, #text { position: relative; }
+.dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--dot-neutral);
+}
+.pill[data-tone="behind"] .dot { background: var(--dot-behind); }
+.pill[data-tone="goal"] .dot { background: var(--dot-goal); }
+</style>
+</head>
+<body>
+<div class="pill" id="pill">
+  <div class="fill" id="fill"></div>
+  <div class="quota-line" id="quotaLine"><div class="quota-fill" id="quotaFill"></div></div>
+  <div class="dot"></div>
+  <span id="text"></span>
+</div>
+<script>
+const pill = document.getElementById("pill");
+const fillEl = document.getElementById("fill");
+const quotaLine = document.getElementById("quotaLine");
+const quotaFill = document.getElementById("quotaFill");
+const textEl = document.getElementById("text");
+window.usageBadgeAPI.onShow((payload) => {
+  textEl.textContent = payload && payload.text ? payload.text : "";
+  pill.dataset.tone = payload && payload.tone ? payload.tone : "neutral";
+  const percent = payload && Number.isFinite(Number(payload.percent))
+    ? Math.max(0, Math.min(100, Number(payload.percent)))
+    : 0;
+  fillEl.style.width = percent + "%";
+  const quota = payload && Number.isFinite(Number(payload.quotaPercent))
+    ? Math.max(0, Math.min(100, Number(payload.quotaPercent)))
+    : null;
+  quotaLine.classList.toggle("visible", quota != null);
+  if (quota != null) {
+    quotaFill.style.width = quota + "%";
+    quotaLine.dataset.heat = quota >= 90 ? "hot" : (quota >= 75 ? "warm" : "");
+  }
+  pill.classList.toggle("visible", !!(payload && payload.text));
+});
+</script>
+</body>
+</html>

@@ -31,6 +31,13 @@ const { createTelegramMigrationController } = require("./telegram-migration-cont
 const { createTelegramSidecarStatusBridge } = require("./telegram-sidecar-status-bridge");
 const initUpdateBubble = require("./update-bubble");
 const { registerUpdateBubbleIpc } = initUpdateBubble;
+const initNoticeBubble = require("./notice-bubble");
+const { registerNoticeBubbleIpc } = initNoticeBubble;
+const initUsageBadge = require("./usage-badge");
+const initUsageCostAggregator = require("./usage-cost-aggregator");
+const initQuotaMonitor = require("./quota-monitor");
+const initUsageGoalRuntime = require("./usage-goal-runtime");
+const { computePacing, computeProjection } = require("./usage-cost");
 const createSettingsAnimationOverridesMain = require("./settings-animation-overrides-main");
 const { registerSettingsAnimationOverridesIpc } = createSettingsAnimationOverridesMain;
 const createShortcutRuntime = require("./shortcut-runtime");
@@ -1070,6 +1077,9 @@ const topmostRuntime = createTopmostRuntime({
   getHitWin: () => hitWin,
   getPendingPermissions: () => pendingPermissions,
   getUpdateBubbleWindow: () => _updateBubble.getBubbleWindow(),
+  // Lazy + guarded: these consts are initialized after topmostRuntime.
+  getNoticeBubbleWindow: () => { try { return _noticeBubble.getBubbleWindow(); } catch (_err) { return null; } },
+  getUsageBadgeWindow: () => { try { return _usageBadge.getBadgeWindow(); } catch (_err) { return null; } },
   getSessionHudWindow: () => getSessionHudWindow(),
   getContextMenuOwner: () => contextMenuOwner,
   getNearestWorkArea,
@@ -1199,6 +1209,39 @@ const {
   syncVisibility: syncUpdateBubbleVisibility,
 } = _updateBubble;
 
+const _noticeBubbleCtx = {
+  get win() { return win; },
+  get bubbleFollowPet() { return bubbleFollowPet; },
+  get petHidden() { return petWindowRuntime.isPetHidden(); },
+  get doNotDisturb() { return doNotDisturb; },
+  getPendingPermissions: () => pendingPermissions,
+  getPetWindowBounds,
+  getNearestWorkArea,
+  getUpdateBubbleAnchorRect,
+  getHitRectScreen,
+  getHudReservedOffset: () => getSessionHudReservedOffset(),
+  getTextScale: () => getTextScaleForPetWindows(),
+  guardAlwaysOnTop,
+  reapplyMacVisibility,
+  getUpdateBubbleWindow: () => _updateBubble.getBubbleWindow(),
+};
+const _noticeBubble = initNoticeBubble(_noticeBubbleCtx);
+
+const _usageBadge = initUsageBadge({
+  get win() { return win; },
+  get petHidden() { return petWindowRuntime.isPetHidden(); },
+  getPendingPermissions: () => pendingPermissions,
+  getPetWindowBounds,
+  getNearestWorkArea,
+  getUpdateBubbleAnchorRect,
+  getHitRectScreen,
+  getHudReservedOffset: () => getSessionHudReservedOffset(),
+  getTextScale: () => getTextScaleForPetWindows(),
+  guardAlwaysOnTop,
+  reapplyMacVisibility,
+  getUpdateBubbleWindow: () => _updateBubble.getBubbleWindow(),
+});
+
 floatingWindowRuntime = createFloatingWindowRuntime({
   getPendingPermissions: () => pendingPermissions,
   repositionPermissionBubbles: () => repositionBubbles(),
@@ -1207,6 +1250,12 @@ floatingWindowRuntime = createFloatingWindowRuntime({
   syncSessionHudVisibility: () => syncSessionHudVisibility(),
   syncUpdateBubbleVisibility: () => syncUpdateBubbleVisibility(),
   hideUpdateBubble: () => hideUpdateBubble(),
+  repositionNoticeBubble: () => _noticeBubble.repositionNoticeBubble(),
+  syncNoticeBubbleVisibility: () => _noticeBubble.syncVisibility(),
+  hideNoticeBubble: () => _noticeBubble.hideNoticeBubble(),
+  repositionUsageBadge: () => _usageBadge.repositionUsageBadge(),
+  syncUsageBadgeVisibility: () => _usageBadge.syncVisibility(),
+  hideUsageBadge: () => _usageBadge.hideUsageBadge(),
   keepOutOfTaskbar,
 });
 
@@ -1519,6 +1568,7 @@ const _sessionHud = require("./session-hud")({
   getMiniMode: () => _mini.getMiniMode(),
   getMiniTransitioning: () => _mini.getMiniTransitioning(),
   getSessionSnapshot: () => _state.buildSessionSnapshot(),
+  getDailyUsage: () => getDailyUsageForHud(),
   getI18n: () => getDashboardI18nPayload(),
   getPetWindowBounds,
   getHitRectScreen,
@@ -1535,6 +1585,110 @@ broadcastSessionHudSnapshot = _sessionHud.broadcastSessionSnapshot;
 sendSessionHudI18n = _sessionHud.sendI18n;
 getSessionHudReservedOffset = _sessionHud.getHudReservedOffset;
 getSessionHudWindow = _sessionHud.getWindow;
+
+// ── Daily usage tracking & quota warning ──
+const _usageAggregator = initUsageCostAggregator({
+  log: (msg) => { try { console.log("[usage]", msg); } catch {} },
+  onUpdate: () => {
+    try { broadcastSessionHudSnapshot(); } catch {}
+    try { _usageBadge.updateUsageBadge(getDailyUsageForHud()); } catch {}
+  },
+});
+const _quotaMonitor = initQuotaMonitor({});
+const _usageGoalRuntime = initUsageGoalRuntime({
+  t: translate,
+  getDailyUsageGoal: () => _settingsController.get("dailyUsageGoal"),
+  getQuotaWarning: () => _settingsController.get("quotaWarning"),
+  getUsageSummary: () => {
+    const summary = _usageAggregator.getSummary();
+    if (!summary) return null;
+    const goal = _settingsController.get("dailyUsageGoal");
+    return { ...summary, spentUsd: getPeriodSpentUsd(goal) };
+  },
+  getQuotaWindows: () => _quotaMonitor.getQuotaWindows(),
+  showNoticeBubble: (payload) => _noticeBubble.showNoticeBubble(payload),
+  celebrateGoal: () => { try { setState("attention"); } catch (_err) {} },
+});
+
+// Spend within the goal's current period (today, or Monday-to-now).
+function getPeriodSpentUsd(goal) {
+  if (goal && goal.period === "weekly") return _usageAggregator.getWeekToDateUsd();
+  const summary = _usageAggregator.getSummary();
+  return summary ? summary.spentUsd : 0;
+}
+
+// Highest used percent across fresh 5h-session quota windows, or null.
+function getMaxSessionQuotaPercent() {
+  try {
+    const windows = _quotaMonitor.getQuotaWindows().filter((w) => w.windowMinutes === 300);
+    if (!windows.length) return null;
+    return Math.max(...windows.map((w) => w.usedPercent));
+  } catch (_err) {
+    return null;
+  }
+}
+
+function getDailyUsageForHud() {
+  const goal = _settingsController.get("dailyUsageGoal");
+  if (!goal || goal.enabled !== true) return null;
+  const summary = _usageAggregator.getSummary();
+  if (!summary) return null;
+  const pacing = computePacing(goal, getPeriodSpentUsd(goal), new Date());
+  if (!pacing) return null;
+  return {
+    enabled: true,
+    spentUsd: pacing.spentUsd,
+    goalUsd: pacing.goalUsd,
+    expectedUsd: Math.round(pacing.expectedUsd * 100) / 100,
+    percentOfGoal: pacing.percentOfGoal,
+    period: pacing.period,
+    quotaPercent: getMaxSessionQuotaPercent(),
+  };
+}
+
+// Aggregated usage info for the tray/context menu summary section.
+function getUsageMenuInfo() {
+  const summary = _usageAggregator.getSummary();
+  if (!summary) return null;
+  const goal = _settingsController.get("dailyUsageGoal");
+  const enabled = !!(goal && goal.enabled === true);
+  const pacing = enabled ? computePacing(goal, getPeriodSpentUsd(goal), new Date()) : null;
+  const rate = _usageAggregator.getBurnRatePerHour();
+  const projection = pacing && rate != null
+    ? computeProjection({ pacing, ratePerHour: rate, now: new Date() })
+    : null;
+  let quotas = [];
+  try { quotas = _quotaMonitor.getQuotaWindows(); } catch (_err) {}
+  return {
+    enabled,
+    todaySpentUsd: summary.spentUsd,
+    byAgent: summary.byAgent,
+    pacing,
+    projection,
+    quotas,
+    recentDays: _usageAggregator.getRecentDays(7),
+  };
+}
+
+function syncUsageTrackingRuntime() {
+  const goal = _settingsController.get("dailyUsageGoal");
+  const quota = _settingsController.get("quotaWarning");
+  const goalEnabled = !!(goal && goal.enabled === true);
+  const quotaEnabled = !!(quota && quota.enabled === true);
+  if (goalEnabled) _usageAggregator.start();
+  else _usageAggregator.stop();
+  if (goalEnabled || quotaEnabled) _usageGoalRuntime.start();
+  else _usageGoalRuntime.stop();
+}
+syncUsageTrackingRuntime();
+try {
+  _settingsController.subscribeKey("dailyUsageGoal", () => {
+    syncUsageTrackingRuntime();
+    try { broadcastSessionHudSnapshot(); } catch {}
+    try { _usageBadge.updateUsageBadge(getDailyUsageForHud()); } catch {}
+  });
+  _settingsController.subscribeKey("quotaWarning", () => syncUsageTrackingRuntime());
+} catch {}
 
 agentRuntime = createAgentRuntimeMain({
   getServer: () => _server,
@@ -2597,6 +2751,7 @@ function showResumeInput(t) {
 const _menuCtx = {
   get win() { return win; },
   get sessions() { return sessions; },
+  getUsageMenuInfo: () => { try { return getUsageMenuInfo(); } catch (_err) { return null; } },
   get currentSize() { return currentSize; },
   set currentSize(v) { _settingsController.applyUpdate("size", v); },
   get doNotDisturb() { return doNotDisturb; },
@@ -3184,6 +3339,15 @@ function createWindow() {
     updateBubble: _updateBubble,
   });
 
+  registerNoticeBubbleIpc({
+    ipcMain,
+    noticeBubble: _noticeBubble,
+  });
+
+  // Windows exist from here on; surface the usage badge immediately
+  // instead of waiting for the aggregator's next scan tick.
+  try { _usageBadge.updateUsageBadge(getDailyUsageForHud()); } catch {}
+
   initFocusHelper();
   startMainTick();
   startHttpServer();
@@ -3507,6 +3671,10 @@ if (!gotTheLock) {
     _server.cleanup();
     if (_lanWss) _lanWss.cleanup();
     _updateBubble.cleanup();
+    _noticeBubble.cleanup();
+    _usageBadge.cleanup();
+    _usageGoalRuntime.stop();
+    _usageAggregator.stop();
     _state.cleanup();
     _tick.cleanup();
     _mini.cleanup();
